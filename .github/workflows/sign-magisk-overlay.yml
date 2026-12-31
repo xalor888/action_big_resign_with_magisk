@@ -1,0 +1,88 @@
+name: sign-magisk-overlay
+
+on:
+  workflow_dispatch:
+    inputs:
+      IMG_URL:
+        description: 'URL of stock boot image'
+        required: true
+        default: ''
+      OVERLAY_BASE:
+        description: 'base URL containing custom.rc / setup.sh / inject.py'
+        required: true
+        default: ''
+      PART_NAME:
+        description: 'partition name (boot/recovery)'
+        required: true
+        default: 'boot'
+      PART_SIZE:
+        description: 'partition size (unit: mb)'
+        required: true
+        default: '35'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        ref: main
+        path: main
+
+    - name: patch
+      run: |
+        set -e
+        sudo apt update
+        sudo apt -y install build-essential openssl curl wget busybox xz-utils python3
+        chmod +x main/setup-7zz.sh
+        ./main/setup-7zz.sh
+        make -C main/avbctl
+        curl -o magisk.apk -L $(curl -s https://api.github.com/repos/topjohnwu/Magisk/releases | grep -Po -m 1 '(?<=download_url\": \").*Magisk.*Magisk.*apk')
+        wget https://raw.githubusercontent.com/magojohnji/magiskboot-linux/main/x86_64/magiskboot
+        chmod +x magiskboot
+        mkdir -p boot/zzz
+        mkdir -p work
+        mv main/boot_patch.sh boot/
+        mv main/sign_avb.sh work/
+        chmod +x boot/* work/*
+        7zz x -y -bd -oboot/zzz/ magisk.apk || [ "$?" -eq 1 ]
+        curl -o boot/boot.img -L "${{ github.event.inputs.IMG_URL }}"
+        cp main/avbctl/avbctl work/
+        cp main/config/*.pem work/
+        cp -f work/rsa4096_boot.pem work/rsa4096_dtb.pem
+        cp -f work/rsa4096_boot.pem work/rsa4096_dtbo.pem
+        cd boot
+        ./boot_patch.sh "${{ github.event.inputs.PART_SIZE }}"
+        ls -la patched.img
+
+    - name: inject overlay.d
+      run: |
+        set -e
+        curl -sSL -o custom.rc "${{ github.event.inputs.OVERLAY_BASE }}/custom.rc"
+        curl -sSL -o setup.sh  "${{ github.event.inputs.OVERLAY_BASE }}/setup.sh"
+        curl -sSL -o inject.py "${{ github.event.inputs.OVERLAY_BASE }}/inject.py"
+        echo "--- custom.rc ---"; cat custom.rc
+        python3 inject.py boot/patched.img boot/patched_ovl.img custom.rc setup.sh
+        ls -la boot/patched.img boot/patched_ovl.img
+
+    - name: sign
+      run: |
+        set -e
+        cd work
+        ./sign_avb.sh "${{ github.event.inputs.PART_NAME }}" ../boot/boot.img ../boot/patched_ovl.img "${{ github.event.inputs.PART_SIZE }}"
+        cp ../boot/patched_ovl.img ../image.img
+        ls -la ../image.img
+
+    - name: Upload to Release
+      uses: softprops/action-gh-release@v3
+      with:
+        files: image.img
+        name: ${{ github.run_id }}
+        tag_name: ${{ github.run_id }}
+        body: |
+          URL: ${{ github.event.inputs.IMG_URL }}
+          OVERLAY_BASE: ${{ github.event.inputs.OVERLAY_BASE }}
+          PART_NAME: ${{ github.event.inputs.PART_NAME }}
+          PART_SIZE: ${{ github.event.inputs.PART_SIZE }}
