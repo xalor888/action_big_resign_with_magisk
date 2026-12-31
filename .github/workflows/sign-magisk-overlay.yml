@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       IMG_URL:
-        description: 'URL of stock boot image'
+        description: 'URL of stock image (boot or recovery)'
         required: true
         default: ''
       OVERLAY_BASE:
@@ -19,6 +19,10 @@ on:
         description: 'partition size (unit: mb)'
         required: true
         default: '35'
+      RECOVERYMODE:
+        description: 'patch as Magisk-in-Recovery (true/false)'
+        required: true
+        default: 'false'
 
 jobs:
   build:
@@ -47,6 +51,11 @@ jobs:
         mv main/boot_patch.sh boot/
         mv main/sign_avb.sh work/
         chmod +x boot/* work/*
+        if [ "${{ github.event.inputs.RECOVERYMODE }}" = "true" ]; then
+          echo ">>> 切换为 Magisk-in-Recovery 模式"
+          sed -i 's/export RECOVERYMODE=false/export RECOVERYMODE=true/' boot/boot_patch.sh
+          grep -n 'RECOVERYMODE' boot/boot_patch.sh | head -5
+        fi
         7zz x -y -bd -oboot/zzz/ magisk.apk || [ "$?" -eq 1 ]
         curl -o boot/boot.img -L "${{ github.event.inputs.IMG_URL }}"
         cp main/avbctl/avbctl work/
@@ -63,7 +72,6 @@ jobs:
         curl -sSL -o custom.rc "${{ github.event.inputs.OVERLAY_BASE }}/custom.rc"
         curl -sSL -o setup.sh  "${{ github.event.inputs.OVERLAY_BASE }}/setup.sh"
         curl -sSL -o inject.py "${{ github.event.inputs.OVERLAY_BASE }}/inject.py"
-        echo "--- custom.rc ---"; cat custom.rc
         python3 inject.py boot/patched.img boot/patched_ovl.img custom.rc setup.sh
         ls -la boot/patched.img boot/patched_ovl.img
 
@@ -83,6 +91,6 @@ jobs:
         tag_name: ${{ github.run_id }}
         body: |
           URL: ${{ github.event.inputs.IMG_URL }}
-          OVERLAY_BASE: ${{ github.event.inputs.OVERLAY_BASE }}
           PART_NAME: ${{ github.event.inputs.PART_NAME }}
           PART_SIZE: ${{ github.event.inputs.PART_SIZE }}
+          RECOVERYMODE: ${{ github.event.inputs.RECOVERYMODE }}
